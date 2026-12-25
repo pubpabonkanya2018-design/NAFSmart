@@ -1,0 +1,93 @@
+<!DOCTYPE html><html lang="th"><head><base target="_top"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+*{box-sizing:border-box}body{margin:0;background:#f5eee6;color:#493329;font:16px system-ui,sans-serif}header{background:#624235;color:white;padding:24px}main{max-width:1100px;margin:auto;padding:20px}section{background:white;border-radius:18px;padding:22px;margin:16px 0;box-shadow:0 4px 18px #54321a12}h2,h3{margin-top:0}button{background:#80553e;color:white;border:0;border-radius:10px;padding:12px 18px;cursor:pointer;margin:4px}input,select,textarea{width:100%;padding:11px;border:1px solid #d9c7b8;border-radius:8px;font:inherit;background:#fffdf9}label{display:block;margin:9px 0}label.choice{display:flex;align-items:center;gap:8px;padding:6px}input[type=checkbox]{width:auto}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.bar{height:30px;border-radius:8px;min-width:0}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px;border-bottom:1px solid #eee}#msg{white-space:pre-wrap;color:#a13c22}small{color:#775e50}[hidden]{display:none!important}#network{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px;font-size:14px}
+#netState{display:inline-flex;align-items:center;gap:8px}
+#netState:before{content:"";width:10px;height:10px;border-radius:50%;background:#ffd37d}
+#netState[data-state="ok"]:before{background:#76e9ae}
+#netState[data-state="bad"]:before{background:#ff928c}
+#retry{background:transparent;border:1px solid #ffffff80;padding:5px 11px;margin:0;font:inherit}
+#retry:disabled{opacity:.6;cursor:wait}
+@media print{#network{display:none}}
+</style></head><body><header><h1>NAF Smart Assessment</h1>กลุ่มงานโภชนศาสตร์ โรงพยาบาลหนองวัวซอ<div id="network"><span id="netState" role="status">กำลังตรวจสอบการเชื่อมต่อ…</span><button id="retry" type="button" onclick="checkConnection()">ตรวจสอบอีกครั้ง</button></div></header><main><section id="loginBox"><h2>เข้าสู่ระบบเจ้าหน้าที่</h2><label>ชื่อผู้ใช้<input id="user" autocomplete="username" value="admin"></label><label>รหัสผ่าน<input id="pass" type="password" autocomplete="current-password"></label><button onclick="signIn()">เข้าสู่ระบบ</button></section><p id="msg" role="status"></p><div id="app" hidden><button onclick="refresh()">Dashboard</button><button onclick="edit({})">+ ประเมินใหม่</button><button onclick="change()">เปลี่ยนรหัสผ่าน</button><button onclick="signOut()">ออกจากระบบ</button><section id="dash"><h2>ภาพรวมการประเมิน</h2><div id="stats"></div><p>นับจำนวนครั้งประเมินทั้งหมด</p><button onclick="download('xlsx')">Excel</button><button onclick="download('docx')">DOCX</button><button onclick="download('pdf')">One page PDF</button><h3>รายชื่อผู้ป่วย</h3><input id="search" placeholder="ค้นหาชื่อหรือ HN" oninput="render()"><div style="overflow:auto"><table><thead><tr><th>HN</th><th>ชื่อ</th><th>วันที่</th><th>คะแนน</th><th>ระดับ</th><th></th></tr></thead><tbody id="patients"></tbody></table></div></section><section id="formBox" hidden><h2>แบบประเมิน NAF</h2><form id="naf" onsubmit="submitForm(event)"><div id="fields"></div><button type="submit">บันทึกและคำนวณคะแนน</button><button type="button" onclick="refresh()">ยกเลิก</button></form></section></div></main><script>
+let token='',records=[],current={};const $=id=>document.getElementById(id);const API='https://script.google.com/macros/s/AKfycbypGQCc78p2JM4k7zehwGOcDFlqUiUP6oF-MhV8jJ9WyEsdCKdNA5v11W9q_6MeKBTk/exec';
+let connection, bridgeFrame, checking=false, activeCalls=0, stale=false;
+function showNetwork(state,label){
+  $('netState').dataset.state=state;
+  $('netState').textContent=label;
+}
+async function checkConnection(){
+  if(!navigator.onLine){
+    showNetwork('bad','ออฟไลน์ · ตรวจสอบอินเทอร์เน็ต');
+    return;
+  }
+  if(checking)return;
+  checking=true;
+  $('retry').disabled=true;
+  showNetwork('wait','กำลังตรวจสอบการเชื่อมต่อ…');
+  try{
+    const healthy=await call('ping');
+    if(healthy===true)showNetwork('ok','เชื่อมต่อ Google Sheets แล้ว');
+    else showNetwork('bad','เข้าถึง Google Sheets ไม่ได้');
+  }catch{
+    showNetwork('bad','เชื่อมต่อไม่ได้ · ตรวจสอบสิทธิ์ Google และเวอร์ชัน Code.gs');
+  }finally{
+    checking=false;
+    $('retry').disabled=false;
+    if(!navigator.onLine)showNetwork('bad','ออฟไลน์ · ตรวจสอบอินเทอร์เน็ต');
+  }
+}
+window.addEventListener('offline',checkConnection);
+window.addEventListener('online',checkConnection);
+window.addEventListener('DOMContentLoaded',checkConnection);
+setInterval(()=>{if(!document.hidden && !activeCalls)checkConnection()},120000);
+function connect(){
+  if(stale && !activeCalls){
+    bridgeFrame?.remove();
+    connection=null;
+    stale=false;
+  }
+  if(connection)return connection;
+  connection=new Promise((resolve,reject)=>{
+    const key=crypto.randomUUID();
+    const frame=document.createElement('iframe');
+    bridgeFrame=frame; frame.hidden=true;
+    const timer=setTimeout(()=>{
+      window.removeEventListener('message',ready);
+      frame.remove();
+      connection=null;
+      reject(Error('เชื่อมต่อไม่ได้ โปรดตรวจสอบเวอร์ชัน Code.gs ลงชื่อเข้าใช้ Google ขององค์กร และอนุญาตคุกกี้ของ Google'));
+    },25000);
+    function ready(e){
+      if(e.data!==key || !/^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/.test(e.origin) || !e.ports.length)return;
+      clearTimeout(timer);
+      window.removeEventListener('message',ready);
+      resolve(e.ports[0]);
+    }
+    window.addEventListener('message',ready);
+    frame.src=API+'?bridge='+key;
+    document.body.appendChild(frame);
+  });
+  return connection;
+}
+async function call(name,...args){
+  if(!navigator.onLine)throw Error('ออฟไลน์ กรุณาตรวจสอบอินเทอร์เน็ต');
+  const port=await connect();
+  activeCalls++;
+  return new Promise((resolve,reject)=>{
+    const channel=new MessageChannel();
+    const timer=setTimeout(()=>{
+      channel.port1.close();
+      stale=true; showNetwork('bad','การเชื่อมต่อหมดเวลา'); reject(Error('หมดเวลารอผล โปรดโหลดหน้าใหม่และตรวจสอบรายการก่อนบันทึกซ้ำ'));
+    },name==="ping"?15000:120000);
+    channel.port1.onmessage=({data})=>{
+      clearTimeout(timer);
+      channel.port1.close();
+      if(data.error)reject(Error(data.error));
+      else resolve(data.result);
+    };
+    port.postMessage({name,args},[channel.port2]);
+  }).finally(()=>activeCalls--);
+}
+function error(e){$('msg').textContent=e.message||e;}async function signIn(){try{token=await call('login',$('user').value,$('pass').value);$('pass').value='';$('loginBox').hidden=true;$('app').hidden=false;await refresh()}catch(e){error(e)}}async function signOut(){try{await call('logout',token)}finally{token='';records=[];current={};$('patients').replaceChildren();$('fields').replaceChildren();$('stats').replaceChildren();$('app').hidden=true;$('loginBox').hidden=false;}}async function change(){let a=prompt('รหัสผ่านเดิม'),b=prompt('รหัสผ่านใหม่ อย่างน้อย 12 ตัวอักษร');if(a&&b)try{await call('changePassword',token,a,b);await signOut()}catch(e){error(e)}}async function refresh(){try{records=await call('list',token);$('dash').hidden=false;$('formBox').hidden=true;$('fields').replaceChildren();render();$('msg').textContent=''}catch(e){error(e)}}function render(){let s=$('stats');s.replaceChildren();let total=document.createElement('h3');total.textContent='ประเมินทั้งหมด '+records.length+' ครั้ง';s.append(total);let pie=document.createElement('div');let a=records.length?records.filter(r=>r.level==='A').length/records.length*100:0,b=records.length?records.filter(r=>r.level==='B').length/records.length*100:0;pie.style.cssText='width:150px;height:150px;border-radius:50%;margin:12px auto;background:'+(records.length?'conic-gradient(#27ad78 0 '+a+'%,#f5ae35 '+a+'% '+(a+b)+'%,#e75a70 '+(a+b)+'% 100%)':'#eee');s.append(pie);for(let [l,c] of [['A','#27ad78'],['B','#f5ae35'],['C','#e75a70']]){let n=records.filter(r=>r.level===l).length;let p=document.createElement('p');p.textContent=l+' — '+n+' ครั้ง';let bar=document.createElement('div');bar.className='bar';bar.style.background=c;bar.style.width=(records.length?n/records.length*100:0)+'%';s.append(p,bar)}let body=$('patients');body.replaceChildren();records.filter(r=>(r.name+' '+r.hn).includes($('search').value)).sort((a,b)=>b.date.localeCompare(a.date)).forEach(r=>{let tr=body.insertRow();for(let k of ['hn','name','date','score','level'])tr.insertCell().textContent=r[k];let b=document.createElement('button');b.textContent='แก้ไข';b.onclick=()=>edit(r);tr.insertCell().append(b);let a=document.createElement('button');a.textContent='ประเมินซ้ำ';a.onclick=()=>edit({...r,id:'',date:new Date().toISOString().slice(0,10)});tr.cells[5].append(a)})}
+const groups=[['ข้อมูลผู้ป่วย',[['name','ชื่อ-สกุล'],['hn','HN'],['sex','เพศ',['ชาย','หญิง']],['age','อายุ (ปี)','number'],['date','วันที่ประเมิน','date'],['admit','วันที่รับ','date'],['ward','หอผู้ป่วย'],['diagnosis','การวินิจฉัยเบื้องต้น'],['source','ข้อมูลจาก',['ผู้ป่วย','ญาติ','อื่นๆ']],['sourceOther','รายละเอียดแหล่งข้อมูล']]],['1–2. ส่วนสูง น้ำหนัก และผลตรวจ',[['height','ส่วนสูง / ความยาวตัว / Arm span (ซม.)','number'],['heightMethod','วิธีวัด',['วัดส่วนสูง','วัดความยาวตัว','Arm span','ญาติบอก']],['weigh','วิธีชั่ง',['1|ชั่งในท่านอน','0|ชั่งในท่ายืน / ญาติบอก','unknown|ชั่งไม่ได้ / ไม่ทราบน้ำหนัก']],['weight','น้ำหนัก (กก.)','number'],['albumin','Albumin (g/dL) หากไม่ทราบน้ำหนัก','number'],['tlc','TLC (cells/mm³) หากไม่มี Albumin','number']]],['3–5. รูปร่าง น้ำหนัก และอาหาร',[['shape','รูปร่าง',['2|ผอมมาก','1|ผอม','1|อ้วนมาก','0|ปกติ–อ้วนปานกลาง']],['change','น้ำหนักเปลี่ยนใน 4 สัปดาห์',['2|ลดลง/ผอมลง','1|เพิ่มขึ้น/อ้วนขึ้น','0|ไม่ทราบ','0|คงเดิม']],['food','ลักษณะอาหาร 2 สัปดาห์',['2|อาหารน้ำๆ','2|อาหารเหลวๆ','1|อาหารนุ่มกว่าปกติ','0|อาหารเหมือนปกติ']],['amount','ปริมาณที่กิน',['2|กินน้อยมาก','1|กินน้อยลง','0|กินมากขึ้น','0|กินเท่าปกติ']]]],['6–8. อาการและโรค',[['chew','6.1 เคี้ยว/กลืน',['2|สำลัก','2|เคี้ยว/กลืนลำบาก/ให้อาหารทางสายยาง','0|กลืนได้ปกติ'],true],['gut','6.2 ทางเดินอาหาร',['2|ท้องเสีย','2|ปวดท้อง','0|ปกติ'],true],['during','6.3 ระหว่างกิน',['2|อาเจียน','2|คลื่นไส้','0|ปกติ'],true],['access','7. การเข้าถึงอาหาร',['2|นอนติดเตียง','1|ต้องมีผู้ช่วยป้อน','0|นั่งๆ นอนๆ','0|ปกติ']],['disease','8. โรคที่เป็นอยู่',['3|DM','3|CKD-ESRD','3|Septicemia','3|Solid cancer','3|Chronic heart failure','3|Hip fracture','3|COPD','3|Severe head injury','3|≥ 2° burn','3|CLD/Cirrhosis/Hepatic encephalopathy','3|อื่นๆ ระดับน้อยถึงปานกลาง','6|Severe pneumonia','6|Critically ill','6|Multiple fracture','6|Stroke/CVA','6|Malignant hematologic disease/Bone marrow transplant','6|อื่นๆ ระดับรุนแรง','0|ไม่มีโรคที่ระบุ'],true],['diseaseOther','รายละเอียดโรคอื่นๆ']]],['Guide to Make Diet Order',[['energyRate','พลังงาน kcal/IBW (25,30,35 หรืออื่นๆ)','number'],['proteinRate','โปรตีน g/IBW (1,1.2,1.3,1.5 หรืออื่นๆ)','number'],['diet','Diet',['Regular diet','Soft diet','Full liquid diet','Clear liquid diet','Other']],['restriction','ข้อจำกัดอาหาร',['DM','Low salt','Low fat','Other'],true],['requiredDiet','Required diet / รายละเอียด'],['oral','Oral supplement',['Standard formula','DM formula','Renal dialysis formula','Cancer formula','Other']],['oralMl','Oral ml/meal','number'],['oralFreq','Oral meals/day','number'],['tube','Tube feeding',['Standard formula','DM formula','Renal dialysis formula','Cancer formula','Pulmonary disease formula','Hepatic encephalopathy formula','BD','Other']],['tubeMl','Tube ml/meal','number'],['tubeFreq','Tube meals/day','number'],['formulaOther','รายละเอียดสูตรอื่นๆ'],['orderedBy','Ordered by'],['orderDate','วันที่สั่ง','date'],['orderTime','เวลา','time']]]];
+function edit(r){current=r;$('dash').hidden=true;$('formBox').hidden=false;let root=$('fields');root.replaceChildren();for(let [heading,fields] of groups){let h=document.createElement('h3');h.textContent=heading;root.append(h);let grid=document.createElement('div');grid.className='grid';root.append(grid);for(let [key,label,type,multi] of fields){let wrap=document.createElement('div');let l=document.createElement('label');l.textContent=label;wrap.append(l);grid.append(wrap);if(multi){for(let opt of type){let lab=document.createElement('label');lab.className='choice';let inp=document.createElement('input');inp.type='checkbox';inp.name=key;inp.value=opt;inp.checked=(r[key]||[]).includes(opt);lab.append(inp,document.createTextNode(opt.split('|').pop()));wrap.append(lab)}}else{let inp=document.createElement(Array.isArray(type)?'select':'input');inp.name=key;if(Array.isArray(type)){inp.add(new Option('— เลือก —',''));for(let opt of type)inp.add(new Option(opt.split('|').pop(),opt));}else{inp.type=type||'text';if(type==='number'){inp.step='any';inp.min='0'}}inp.value=r[key+'_choice']??r[key]??(key==='date'?new Date().toISOString().slice(0,10):'');wrap.append(inp)}}}if(r.id){let p=document.createElement('p');p.textContent='ผลเดิม: '+r.score+' คะแนน / NAF '+r.level+' | IBW '+r.ibw+' kg | '+r.energy+' kcal/day | '+r.protein+' g/day';root.prepend(p)}window.scrollTo(0,0)}async function submitForm(e){e.preventDefault();let d={id:current.id||''};let f=new FormData(e.target);for(let [,fields] of groups)for(let [k,l,t,m] of fields){if(m)d[k]=f.getAll(k);else{let v=f.get(k)||'';d[k]=v.split('|')[0];if(Array.isArray(t))d[k+'_choice']=v;}}try{let r=await call('save',token,d);await refresh();$('msg').textContent='บันทึกสำเร็จ: '+r.score+' คะแนน / NAF '+r.level+' | IBW '+r.ibw+' kg | '+r.energy+' kcal/day | '+r.protein+' g/day'}catch(e){error(e)}}async function download(kind){try{let r=await call('exportReport',token,kind);let bytes=Uint8Array.from(atob(r.data),c=>c.charCodeAt(0));let url=URL.createObjectURL(new Blob([bytes],{type:r.mime}));let a=document.createElement('a');a.href=url;a.download=r.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){error(e)}}
+</script></body></html>
